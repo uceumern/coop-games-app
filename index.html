@@ -486,25 +486,10 @@ tr.row-inactive:hover { opacity: 0.75; }
 
 /* Portrait mobile: column hiding + touch targets */
 @media (max-width: 540px) and (orientation: portrait) {
-    /* Watchlist: keep Fav (1), Game (2), Status (3), Actions (10) — hide rest */
-    #gameTableBody tr td:nth-child(4),
-    #gameTableBody tr td:nth-child(5),
-    #gameTableBody tr td:nth-child(6),
-    #gameTableBody tr td:nth-child(7),
-    #gameTableBody tr td:nth-child(8),
-    #gameTableBody tr td:nth-child(9) { display: none; }
-    .game-table:has(#gameTableBody) thead tr:first-child th:nth-child(4),
-    .game-table:has(#gameTableBody) thead tr:first-child th:nth-child(5),
-    .game-table:has(#gameTableBody) thead tr:first-child th:nth-child(6),
-    .game-table:has(#gameTableBody) thead tr:first-child th:nth-child(7),
-    .game-table:has(#gameTableBody) thead tr:first-child th:nth-child(8),
-    .game-table:has(#gameTableBody) thead tr:first-child th:nth-child(9) { display: none; }
-    .game-table:has(#gameTableBody) thead tr.filter-row th:nth-child(4),
-    .game-table:has(#gameTableBody) thead tr.filter-row th:nth-child(5),
-    .game-table:has(#gameTableBody) thead tr.filter-row th:nth-child(6),
-    .game-table:has(#gameTableBody) thead tr.filter-row th:nth-child(7),
-    .game-table:has(#gameTableBody) thead tr.filter-row th:nth-child(8),
-    .game-table:has(#gameTableBody) thead tr.filter-row th:nth-child(9) { display: none; }
+    /* Watchlist: keep Fav (1), Game (2), Status (3), Actions (11) — hide 4–10 */
+    #gameTableBody tr td:nth-child(n+4):nth-child(-n+10) { display: none; }
+    .game-table:has(#gameTableBody) thead tr:first-child th:nth-child(n+4):nth-child(-n+10) { display: none; }
+    .game-table:has(#gameTableBody) thead tr.filter-row th:nth-child(n+4):nth-child(-n+10) { display: none; }
 
     /* Weekly: keep Datum, Titel, Fazit, Aktionen — hide Stunden, Bemerkung */
     #weeklyTableBody tr td:nth-child(3),
@@ -738,6 +723,7 @@ tr.row-inactive:hover { opacity: 0.75; }
                 <th id="th-platform"><span data-i18n="th_platform">Plattform</span></th>
                 <th onclick="sortByColumn('steam_status')" id="th-steam_status" class="col-steam-first"><span data-i18n="th_steam_status">Steam Status</span> <span class="sort-arrow"></span></th>
                 <th onclick="sortByColumn('price')" id="th-price"><span data-i18n="th_price">Preis</span> <span class="sort-arrow"></span></th>
+                <th onclick="sortByColumn('release_date')" id="th-release_date"><span data-i18n="th_release">Release</span> <span class="sort-arrow"></span></th>
                 <th onclick="sortByColumn('review_pct')" id="th-review_pct"><span data-i18n="th_rating">Bewertung</span> <span class="sort-arrow"></span></th>
                 <th onclick="sortByColumn('review_count')" id="th-review_count"><span data-i18n="th_reviews">Reviews</span> <span class="sort-arrow"></span></th>
                 <th onclick="sortByColumn('added')" id="th-added" class="col-added"><span data-i18n="th_added">Hinzugefügt</span> <span class="sort-arrow"></span></th>
@@ -770,6 +756,11 @@ tr.row-inactive:hover { opacity: 0.75; }
                     </select>
                 </th>
                 <th></th>
+                <th>
+                    <select id="filterReleaseYear" onchange="renderGames()">
+                        <option value="">Alle</option>
+                    </select>
+                </th>
                 <th></th>
                 <th></th>
                 <th class="col-added"></th>
@@ -985,7 +976,7 @@ tr.row-inactive:hover { opacity: 0.75; }
 
 <script>
 // ==================== VERSION ====================
-const APP_VERSION = '1.12.1';
+const APP_VERSION = '1.13.0';
 const SCHEMA_VERSION = 2; // bump when adding new migrations
 
 // ==================== CONFIG KEYS ====================
@@ -1022,7 +1013,7 @@ const STRINGS = {
     settings_save: 'Speichern & verbinden',
     th_game: 'Spiel', th_steam_status: 'Steam Status',
     th_user_status: 'Status', th_price: 'Preis', th_rating: 'Bewertung',
-    th_reviews: 'Reviews', th_added: 'Hinzugefügt', th_actions: 'Aktionen',
+    th_reviews: 'Reviews', th_added: 'Hinzugefügt', th_actions: 'Aktionen', th_release: 'Release',
     th_date: 'Datum', th_title: 'Titel', th_hours: 'Stunden',
     th_verdict: 'Fazit', th_notes: 'Bemerkung', th_location: 'Ort', th_special: 'Sonderaktion',
     filter_all: 'Alle', filter_none: 'Ohne', filter_search: 'Suche...',
@@ -1096,7 +1087,7 @@ const STRINGS = {
     settings_save: 'Save & connect',
     th_game: 'Game', th_steam_status: 'Steam Status',
     th_user_status: 'Status', th_price: 'Price', th_rating: 'Rating',
-    th_reviews: 'Reviews', th_added: 'Added', th_actions: 'Actions',
+    th_reviews: 'Reviews', th_added: 'Added', th_actions: 'Actions', th_release: 'Release',
     th_date: 'Date', th_title: 'Title', th_hours: 'Hours',
     th_verdict: 'Verdict', th_notes: 'Notes', th_location: 'Location', th_special: 'Special',
     filter_all: 'All', filter_none: 'None', filter_search: 'Search...',
@@ -1710,8 +1701,10 @@ function renderGames() {
     const activeStatuses = getActiveStatuses();
     const platFilter   = document.getElementById('filterPlatform')?.value || '';
     const favFilter    = document.getElementById('filterFavorite')?.value || '';
+    const yearFilter   = updateReleaseYearOptions();
 
     let filtered = games.filter(g => {
+        if (yearFilter && (g.steam?.release_date || '').slice(0, 4) !== yearFilter) return false;
         if (steamFilter  && (g.steam?.steam_status || 'unknown') !== steamFilter) return false;
         if (activeStatuses.length > 0 && !activeStatuses.includes(g.status)) return false;
         if (platFilter === 'xgp' && !g.xgp) return false;
@@ -1733,6 +1726,12 @@ function renderGames() {
             case 'user_status': {
                 const o = {candidate:0,replay:1,played:2,abandoned:3};
                 return dir * ((o[a.status]??9) - (o[b.status]??9));
+            }
+            case 'release_date': {
+                // Games without a release date always sort last
+                const ra = a.steam?.release_date || '', rb = b.steam?.release_date || '';
+                if (!ra || !rb) return (ra ? 0 : 1) - (rb ? 0 : 1);
+                return dir * ra.localeCompare(rb);
             }
             case 'added': return dir * ((a.added||'').localeCompare(b.added||''));
             default: return dir * a.name.localeCompare(b.name);
@@ -1782,6 +1781,7 @@ function renderGames() {
             <td>${platformHtml}</td>
             <td class="col-steam col-steam-first"><span class="badge ${steamStatusInfo.class}">${steamLabel}</span></td>
             <td class="col-steam">${steam.price || '—'}</td>
+            <td class="col-steam" style="white-space:nowrap">${formatReleaseDate(steam.release_date)}</td>
             <td class="col-steam">${reviewHtml}</td>
             <td class="col-steam">${countHtml}</td>
             <td class="col-added" style="font-size:0.78rem;color:var(--text-dim)">${addedHtml}</td>
@@ -1793,6 +1793,26 @@ function renderGames() {
     }).join('');
 }
 
+
+function formatReleaseDate(iso) {
+    if (!iso) return '—';
+    return new Date(iso + 'T00:00:00').toLocaleDateString(currentLang === 'de' ? 'de-DE' : 'en-US',
+        currentLang === 'de' ? { day: '2-digit', month: '2-digit', year: 'numeric' }
+                             : { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+// Rebuilds the release year dropdown from the years present in the list; returns the selected year
+function updateReleaseYearOptions() {
+    const sel = document.getElementById('filterReleaseYear');
+    if (!sel) return '';
+    const years = [...new Set(games.map(g => (g.steam?.release_date || '').slice(0, 4)).filter(Boolean))]
+        .sort().reverse();
+    const current = years.includes(sel.value) ? sel.value : '';
+    sel.innerHTML = `<option value="">${t('filter_all')}</option>` +
+        years.map(y => `<option value="${y}">${y}</option>`).join('');
+    sel.value = current;
+    return current;
+}
 
 function getReviewColor(pct) {
     // Aligned with Steam's own rating tiers:
@@ -1890,7 +1910,7 @@ function toggleFavorite(id) {
 
 function sortByColumn(col) {
     if (currentSortColumn === col) currentSortDir = currentSortDir === 'asc' ? 'desc' : 'asc';
-    else { currentSortColumn = col; currentSortDir = (col === 'review_pct' || col === 'review_count' || col === 'added') ? 'desc' : 'asc'; }
+    else { currentSortColumn = col; currentSortDir = ['review_pct', 'review_count', 'added', 'release_date'].includes(col) ? 'desc' : 'asc'; }
     updateSortArrows();
     renderGames();
 }

@@ -148,9 +148,21 @@ def steam_reviews(appid: int) -> dict | None:
         return None
 
 
+def parse_release_date(text: str) -> str | None:
+    """Convert Steam's English date text (e.g. '3 Mar, 2023' or 'Mar 3, 2023') to ISO YYYY-MM-DD."""
+    text = (text or "").strip()
+    for fmt in ("%d %b, %Y", "%b %d, %Y", "%d %B, %Y", "%B %d, %Y"):
+        try:
+            return datetime.strptime(text, fmt).strftime("%Y-%m-%d")
+        except ValueError:
+            continue
+    return None
+
+
 def fetch_steam_data(appid: int) -> dict:
-    """Returns dict with steam_status, price, review_pct, review_count."""
-    result = {"steam_status": "unknown", "price": None, "review_pct": None, "review_count": None}
+    """Returns dict with steam_status, price, review_pct, review_count, release_date."""
+    result = {"steam_status": "unknown", "price": None, "review_pct": None, "review_count": None,
+              "release_date": None}
 
     details = steam_details(appid)
     time.sleep(REQUEST_DELAY)
@@ -169,6 +181,10 @@ def fetch_steam_data(appid: int) -> dict:
         result["steam_status"] = "ea"
     else:
         result["steam_status"] = "released"
+
+    # Release date only for released / EA games; unreleased ones carry vague text ("Q3 2026")
+    if result["steam_status"] != "unreleased":
+        result["release_date"] = parse_release_date(rd.get("date", ""))
 
     price_info = details.get("price_overview")
     if price_info:
@@ -347,7 +363,7 @@ def main():
 
         if steam:
             steam_obj = game.setdefault("steam", {})
-            for key in ("steam_status", "price", "review_pct", "review_count"):
+            for key in ("steam_status", "price", "review_pct", "review_count", "release_date"):
                 if steam[key] is not None and steam_obj.get(key) != steam[key]:
                     steam_obj[key] = steam[key]
                     changes.append(key)

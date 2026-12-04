@@ -28,7 +28,7 @@ Everything is in `index.html` — no build step, no framework, no bundler. Vanil
 ```json
 {
   "schemaVersion": 2,
-  "watchlist": [{ "id", "name", "appid", "status", "favorite", "xgp", "platform", "notes", "added", "steam": { "steam_status", "price", "review_pct", "review_count", "steam_updated" } }],
+  "watchlist": [{ "id", "name", "appid", "status", "favorite", "xgp", "platform", "notes", "added", "steam": { "steam_status", "price", "review_pct", "review_count", "release_date", "steam_updated" } }],
   "weekly":    [{ "id", "date", "title", "hours", "rating", "notes" }],
   "weekends":  [{ "id", "dateStart", "dateEnd", "title", "location", "special" }],
   "lastModified": "<ISO timestamp>",
