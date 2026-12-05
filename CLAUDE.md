@@ -103,4 +103,4 @@ python steam_refresh.py --gist-id <GIST_ID> --pat <GITHUB_PAT> --favorites    # 
 python steam_refresh.py --gist-id <GIST_ID> --pat <GITHUB_PAT> --dry-run
 ```
 
-Updates `steam_status`, `price`, `review_pct`, `review_count`, `steam_updated`, `lastModified` in the Gist.
+Updates `steam_status`, `price`, `review_pct`, `review_count`, `release_date`, `steam_updated`, `lastModified` in the Gist. `review_pct` is scraped from the Steam store page (the `appreviews` JSON endpoint redirects since ~Nov 2026); everything else comes from `appdetails`.
