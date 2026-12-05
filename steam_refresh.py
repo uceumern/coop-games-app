@@ -52,7 +52,7 @@ except ImportError:
 
 GIST_API      = "https://api.github.com/gists/{gist_id}"
 DETAILS_URL   = "https://store.steampowered.com/api/appdetails"
-REVIEWS_URL   = "https://store.steampowered.com/appreviews/{appid}"
+STORE_PAGE_URL = "https://store.steampowered.com/app/{appid}/"
 GIST_FILE     = "coop_games_data.json"
 REQUEST_DELAY = 1.2  # seconds between Steam requests
 BACKOFF_SECONDS = (30, 60, 120)  # waits between retries when Steam rate-limits us
@@ -94,28 +94,22 @@ def gist_patch(gist_id: str, pat: str, content: str):
 # ---------------------------------------------------------------------------
 
 class RateLimited(Exception):
-    """Raised when Steam keeps throttling us after all retries."""
+    """Raised when Steam keeps answering HTTP 429 after all retries."""
 
 
-def steam_get_json(url: str, params: dict):
+def steam_get(url: str, params: dict, **kwargs) -> requests.Response:
     """
-    GET a Steam endpoint and return parsed JSON.
-    Steam signals rate limiting with HTTP 429 or a 3xx redirect to the store
-    homepage (HTML instead of JSON). Those are retried with backoff and
-    finally raise RateLimited. Other errors propagate to the caller.
+    GET a Steam URL without following redirects.
+    Only HTTP 429 counts as rate limiting: it is retried with backoff and
+    finally raises RateLimited. Any other response is returned as-is so the
+    caller can decide what a redirect or an unexpected body means.
     """
     for attempt in range(len(BACKOFF_SECONDS) + 1):
-        resp = requests.get(url, params=params, timeout=10, allow_redirects=False)
-        throttled = (
-            resp.status_code == 429
-            or 300 <= resp.status_code < 400
-            or "json" not in resp.headers.get("Content-Type", "").lower()
-        )
-        if not throttled:
-            resp.raise_for_status()
-            return resp.json()
+        resp = requests.get(url, params=params, timeout=15, allow_redirects=False, **kwargs)
+        if resp.status_code != 429:
+            return resp
         if attempt == len(BACKOFF_SECONDS):
-            raise RateLimited(f"HTTP {resp.status_code} from {url}")
+            raise RateLimited(f"HTTP 429 from {url}")
         wait = BACKOFF_SECONDS[attempt]
         print(f"\n    ⏳ Rate limited by Steam — waiting {wait}s before retry "
               f"({attempt + 1}/{len(BACKOFF_SECONDS)})...", file=sys.stderr)
@@ -124,8 +118,11 @@ def steam_get_json(url: str, params: dict):
 
 def steam_details(appid: int) -> dict | None:
     try:
-        data = steam_get_json(DETAILS_URL, {"appids": appid, "cc": "DE", "l": "english"})
-        entry = data.get(str(appid), {})
+        resp = steam_get(DETAILS_URL, {"appids": appid, "cc": "DE", "l": "english"})
+        if resp.status_code != 200 or "json" not in resp.headers.get("Content-Type", "").lower():
+            print(f"    ⚠ Steam details unavailable (HTTP {resp.status_code})", file=sys.stderr)
+            return None
+        entry = resp.json().get(str(appid), {})
         return entry.get("data") if entry.get("success") else None
     except RateLimited:
         raise
@@ -134,18 +131,48 @@ def steam_details(appid: int) -> dict | None:
         return None
 
 
-def steam_reviews(appid: int) -> dict | None:
-    try:
-        data = steam_get_json(
-            REVIEWS_URL.format(appid=appid),
-            {"json": 1, "language": "all", "purchase_type": "all", "num_per_page": 0},
-        )
-        return data.get("query_summary") if data.get("success") == 1 else None
-    except RateLimited:
-        raise
-    except Exception as e:
-        print(f"    ⚠ Steam reviews failed: {e}", file=sys.stderr)
-        return None
+class ReviewSource:
+    """
+    Reads the overall review percentage from the Steam store page, e.g.
+    "84% of the 2,571 user reviews for this game are positive."
+    (The old appreviews JSON endpoint now redirects to the store homepage.)
+    After MAX_FAILURES consecutive hard failures (redirect, error page,
+    network error) it disables itself for the rest of the run, so a broken
+    source never slows down or blocks the other Steam fields.
+    """
+    MAX_FAILURES = 5
+    PATTERN = re.compile(r"(\d+)% of the [\d,]+ user reviews for this game are positive")
+    # Skip the age gate for mature titles
+    COOKIES = {"birthtime": "0", "lastagecheckage": "1-0-1900", "wants_mature_content": "1"}
+
+    def __init__(self):
+        self.failures = 0
+        self.disabled = False
+
+    def review_pct(self, appid: int) -> int | None:
+        if self.disabled:
+            return None
+        try:
+            resp = steam_get(STORE_PAGE_URL.format(appid=appid), {"l": "english", "cc": "DE"},
+                             cookies=self.COOKIES)
+            ok = resp.status_code == 200
+        except RateLimited:
+            raise
+        except Exception as e:
+            print(f"    ⚠ Steam store page failed: {e}", file=sys.stderr)
+            ok = False
+
+        if not ok:
+            self.failures += 1
+            if self.failures >= self.MAX_FAILURES:
+                self.disabled = True
+                print(f"\n⚠ Steam store page failed {self.failures}x in a row — "
+                      f"skipping review percentages for the rest of this run.\n", file=sys.stderr)
+            return None
+
+        self.failures = 0
+        match = self.PATTERN.search(resp.text)
+        return int(match.group(1)) if match else None  # no match: game has too few reviews
 
 
 def parse_release_date(text: str) -> str | None:
@@ -159,8 +186,11 @@ def parse_release_date(text: str) -> str | None:
     return None
 
 
-def fetch_steam_data(appid: int) -> dict:
-    """Returns dict with steam_status, price, review_pct, review_count, release_date."""
+def fetch_steam_data(appid: int, reviews: "ReviewSource | None" = None) -> dict | None:
+    """
+    Returns dict with steam_status, price, review_pct, review_count, release_date,
+    or None if Steam returned no details for this AppID.
+    """
     result = {"steam_status": "unknown", "price": None, "review_pct": None, "review_count": None,
               "release_date": None}
 
@@ -168,7 +198,7 @@ def fetch_steam_data(appid: int) -> dict:
     time.sleep(REQUEST_DELAY)
 
     if not details:
-        return result
+        return None  # keep existing Gist values instead of overwriting them with "unknown"
 
     genres = details.get("genres", [])
     is_ea = any(g["description"] == "Early Access" for g in genres)
@@ -192,14 +222,15 @@ def fetch_steam_data(appid: int) -> dict:
     elif details.get("is_free"):
         result["price"] = "Free to Play"
 
-    reviews = steam_reviews(appid)
-    time.sleep(REQUEST_DELAY)
-
-    if reviews:
-        total = reviews.get("total_positive", 0) + reviews.get("total_negative", 0)
+    # Review count straight from appdetails (all languages), no extra request
+    total = (details.get("recommendations") or {}).get("total")
+    if total is not None:
         result["review_count"] = total
-        if total > 0:
-            result["review_pct"] = round(reviews["total_positive"] / total * 100)
+
+    # Review percentage from the store page (optional: failures never block the fields above)
+    if reviews is not None:
+        result["review_pct"] = reviews.review_pct(appid)
+        time.sleep(REQUEST_DELAY)
 
     return result
 
@@ -340,6 +371,7 @@ def main():
     # --- Fetch Steam data and check XGP ---
     updated = 0
     steam_blocked = False
+    review_source = ReviewSource()
     timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     print(f"Processing {len(process_list)} games ({mode})...\n")
 
@@ -354,7 +386,7 @@ def main():
         steam = None
         if appid and not steam_blocked:
             try:
-                steam = fetch_steam_data(int(appid))
+                steam = fetch_steam_data(int(appid), review_source)
             except RateLimited as e:
                 steam_blocked = True
                 print(f"\n⚠ Steam keeps rate-limiting ({e}). Skipping remaining Steam "
@@ -379,8 +411,10 @@ def main():
             review_str = f"{steam['review_pct']}%" if steam["review_pct"] else "—"
             price_str  = steam["price"] or "—"
             suffix     = f"{status_str} | {price_str} | {review_str}"
-        elif appid:
+        elif appid and steam_blocked:
             suffix = "Steam skipped (rate limited)"
+        elif appid:
+            suffix = "no Steam details (kept existing data)"
         else:
             suffix = "no Steam data"
 

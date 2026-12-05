@@ -43,7 +43,9 @@ export GITHUB_PAT=ghp_yourtoken
 python steam_refresh.py
 ```
 
-The script fetches the Gist, queries the Steam API for each game with a known AppID, updates `steam_status`, `price`, `review_pct`, `review_count` and `steam_updated`, then writes the result back to the Gist. The app reflects the new data on the next page load.
+The script fetches the Gist, queries the Steam API for each game with a known AppID, updates `steam_status`, `price`, `review_pct`, `review_count`, `release_date` and `steam_updated`, then writes the result back to the Gist. The app reflects the new data on the next page load.
+
+Status, price, release date and review count come from the Steam `appdetails` API. The review percentage is read from the game's Steam store page, because Steam's former reviews JSON endpoint now redirects to the store homepage. If the store page keeps failing, the script skips review percentages for the rest of the run and keeps the existing values; the other fields are still updated. Only HTTP 429 is treated as rate limiting (retried with 30s/60s/120s backoff).
 
 Options:
 - `--dry-run` — fetch and print without writing back to the Gist
